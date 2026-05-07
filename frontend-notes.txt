@@ -1,0 +1,114 @@
+FRONTEND NOTES — EduBroadcast Content Broadcasting System
+==========================================================
+
+PROJECT STRUCTURE
+-----------------
+src/
+  components/
+    layout/     → AppLayout (page shell), Sidebar (nav), withAuth (HOC)
+    shared/     → ContentCard, Pagination — reused by both teacher and principal views
+    ui/         → Atomic components: Button, Badge, Form fields, Modal,
+                  Skeleton loaders, EmptyState, StatCard
+  context/
+    AuthContext.js  → Auth state (user, token, isLoading, isAuthenticated)
+                     + login/logout actions via useReducer
+  hooks/
+    useContent.js   → useAsync (generic), useMyContent, useAllContent,
+                      usePendingContent, useDashboardStats, useLiveContent
+  lib/
+    httpClient.js   → Axios instance: base URL, auth header injection, 401 handling
+    mockApi.js      → Drop-in mock backend with realistic latency + seeded data
+  pages/
+    auth/login.js   → Login with email/password validation
+    teacher/        → dashboard.js, upload.js, my-content.js
+    principal/      → dashboard.js, pending.js, all-content.js
+    live/[teacherId].js → Public page, no auth, auto-polls every 30s
+    index.js        → Redirect based on auth state and role
+    404.js          → Custom 404
+  services/
+    auth.service.js     → login(), logout(), getProfile()
+    content.service.js  → uploadContent(), getMyContent(), getAllContent(),
+                          getPendingContent(), getLiveContent(), getDashboardStats()
+    approval.service.js → approveContent(), rejectContent(), getApprovalHistory()
+  styles/globals.css    → Tailwind base, Google Fonts, custom scrollbar, shimmer keyframe
+  utils/helpers.js      → cn(), formatDate(), getScheduleStatus(), validateFile(),
+                          formatFileSize(), debounce(), truncate()
+
+
+AUTHENTICATION FLOW
+-------------------
+1. User submits email + password on /auth/login
+2. AuthContext.login() calls mockApi.login() (or auth.service.js with real backend)
+3. On success: token + user object stored in localStorage
+4. AuthContext dispatches SET_USER — isAuthenticated becomes true
+5. Router pushes to role-specific dashboard
+6. On page load: AuthContext reads from localStorage and rehydrates state
+7. Axios request interceptor reads token and attaches Authorization: Bearer <token>
+8. On 401 response: interceptor clears localStorage and redirects to /auth/login
+9. Logout: clears localStorage, dispatches CLEAR_USER, redirects to /auth/login
+
+
+ROLE-BASED ROUTING
+------------------
+withAuth(Component, allowedRoles) is a Higher-Order Component that:
+  - Renders a full-page spinner while auth state loads (prevents flash)
+  - Redirects unauthenticated users to /auth/login
+  - Redirects users with wrong role to their own dashboard
+  - Otherwise renders the wrapped component
+
+Route map:
+  Teacher   → /teacher/dashboard, /teacher/upload, /teacher/my-content
+  Principal → /principal/dashboard, /principal/pending, /principal/all-content
+  Public    → /live/:teacherId (no auth)
+
+
+API INTEGRATION APPROACH
+------------------------
+Three-layer architecture:
+
+  Component → Hook → Service → httpClient → API
+
+1. Components never import httpClient or call fetch/axios directly
+2. Hooks (useContent.js) call service functions and manage loading/error/data state
+3. Services (*.service.js) delegate to httpClient (Axios instance)
+4. httpClient handles auth token injection, timeout, and error normalisation
+
+To swap mock API for real backend:
+  - Open pages that import mockApi directly
+  - Replace mockApi.xxx() with the corresponding service function
+  - All service files are ready and typed to match the mock contract
+
+
+STATE MANAGEMENT APPROACH
+--------------------------
+Auth state: React Context + useReducer
+  - Single source of truth for user identity
+  - No prop drilling; consumed via useAuth() hook anywhere in the tree
+
+Server/async state: Custom useAsync hook
+  - Encapsulates loading, error, data, refetch pattern
+  - Mounted ref prevents setState on unmounted components
+  - Specialised hooks (useMyContent etc.) provide typed, dependency-aware fetch
+
+Form state: React Hook Form
+  - Uncontrolled inputs for performance
+  - Zod schemas for validation — colocated with the form for readability
+
+Local UI state: useState in components
+  - Modal open/close, active tab, drag-over — all local, not elevated
+
+
+ASSUMPTIONS
+-----------
+1. Backend JWT auth: POST /auth/login → { token, user: { id, name, email, role } }
+2. role is exactly "teacher" or "principal" (case-sensitive)
+3. File upload: multipart/form-data POST /content
+4. Approved live content: GET /content/live/:teacherId (no auth)
+5. Rejection reason is required (min 10 chars) and stored server-side
+6. Allowed file types: image/jpeg, image/png, image/gif (max 10 MB)
+7. Schedule status (Scheduled / Live Now / Expired) is derived client-side from
+   startTime and endTime fields — no separate status field needed
+8. Pagination is server-side: API accepts { page, limit } and returns { items, total }
+9. The live page polls every 30 seconds (configurable via NEXT_PUBLIC_LIVE_POLL_INTERVAL)
+10. Demo mode uses mockApi.js with localStorage for token — production would use
+    httpSOnly cookies or a more secure token strategy
